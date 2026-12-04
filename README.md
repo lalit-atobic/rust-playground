@@ -200,6 +200,11 @@ Validation is only made on present fields in the claims. It is possible to defin
 Since validating time fields is always a bit tricky due to clock skew,
 you can add some leeway to the `iat`, `exp`, and `nbf` validation by setting the `leeway` field.
 
+To reject tokens that were issued too long ago, set `max_token_age` (in seconds) on `Validation`.
+The token's `iat` claim is then required and must be an unsigned integer no more than `max_token_age`
+seconds in the past (plus `leeway`). Tokens without an `iat`, with a malformed `iat`, or with an `iat`
+in the future beyond `leeway` are rejected. This check is independent of the `exp` validation.
+
 Last but not least, you will need to set the algorithm(s) allowed for this token if you are not using `HS256`.
 
 Look at `examples/validation.rs` for a full working example.

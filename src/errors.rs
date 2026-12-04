@@ -70,8 +70,12 @@ pub enum ErrorKind {
     InvalidAudience,
     /// When a token’s `sub` claim does not match one of the expected subject values
     InvalidSubject,
-    /// When a token’s `nbf` claim represents a time in the future
+    /// When a token’s `nbf` claim represents a time in the future, or its `iat` claim is in the
+    /// future beyond the configured leeway
     ImmatureSignature,
+    /// When a token’s `iat` claim indicates it was issued longer ago than
+    /// [`Validation::max_token_age`](crate::Validation::max_token_age) allows
+    TokenTooOld,
     /// When the algorithm in the header doesn't match the one passed to `decode` or the encoding/decoding key
     /// used doesn't match the alg requested
     InvalidAlgorithm,
@@ -107,6 +111,7 @@ impl StdError for Error {
             ErrorKind::InvalidAudience => None,
             ErrorKind::InvalidSubject => None,
             ErrorKind::ImmatureSignature => None,
+            ErrorKind::TokenTooOld => None,
             ErrorKind::InvalidAlgorithm => None,
             ErrorKind::UnsupportedAlgorithm => None,
             ErrorKind::InvalidAlgorithmName => None,
@@ -132,6 +137,7 @@ impl fmt::Display for Error {
             | ErrorKind::InvalidAudience
             | ErrorKind::InvalidSubject
             | ErrorKind::ImmatureSignature
+            | ErrorKind::TokenTooOld
             | ErrorKind::InvalidAlgorithm
             | ErrorKind::UnsupportedAlgorithm
             | ErrorKind::InvalidKeyFormat

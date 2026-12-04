@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `Validation.max_token_age` to reject tokens whose `iat` claim is older than a configured number of seconds, with a new `ErrorKind::TokenTooOld` error
+
 ## 12.0.0 (2026-11-13)
 
 - Avoid duplicate token splitting and header parsing when decoding JWTs
