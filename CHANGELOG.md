@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `Validation::max_token_age` to reject tokens whose `iat`-based age exceeds a configured limit
+
 ## 12.0.0 (2026-11-13)
 
 - Avoid duplicate token splitting and header parsing when decoding JWTs
