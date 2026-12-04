@@ -64,13 +64,22 @@ pub enum ErrorKind {
     InvalidClaimFormat(String),
     /// When a token’s `exp` claim indicates that it has expired
     ExpiredSignature,
+    /// When a token’s age exceeds [`Validation::max_token_age`](crate::Validation::max_token_age)
+    ///
+    /// ```
+    /// use jsonwebtoken::errors::ErrorKind;
+    ///
+    /// let error = ErrorKind::TokenTooOld;
+    /// assert!(matches!(error, ErrorKind::TokenTooOld));
+    /// ```
+    TokenTooOld,
     /// When a token’s `iss` claim does not match the expected issuer
     InvalidIssuer,
     /// When a token’s `aud` claim does not match one of the expected audience values
     InvalidAudience,
     /// When a token’s `sub` claim does not match one of the expected subject values
     InvalidSubject,
-    /// When a token’s `nbf` claim represents a time in the future
+    /// When a token’s `nbf` or `iat` claim represents a time in the future beyond the allowed leeway
     ImmatureSignature,
     /// When the algorithm in the header doesn't match the one passed to `decode` or the encoding/decoding key
     /// used doesn't match the alg requested
@@ -100,6 +109,7 @@ impl StdError for Error {
             ErrorKind::Signing(_) => None,
             ErrorKind::InvalidRsaKey(_) => None,
             ErrorKind::ExpiredSignature => None,
+            ErrorKind::TokenTooOld => None,
             ErrorKind::MissingAlgorithm => None,
             ErrorKind::MissingRequiredClaim(_) => None,
             ErrorKind::InvalidClaimFormat(_) => None,
@@ -126,6 +136,7 @@ impl fmt::Display for Error {
             | ErrorKind::InvalidSignature
             | ErrorKind::InvalidEcdsaKey
             | ErrorKind::ExpiredSignature
+            | ErrorKind::TokenTooOld
             | ErrorKind::RsaFailedSigning
             | ErrorKind::MissingAlgorithm
             | ErrorKind::InvalidIssuer

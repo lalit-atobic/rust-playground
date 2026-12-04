@@ -36,11 +36,26 @@ pub struct Validation {
     ///
     /// Defaults to `{"exp"}`
     pub required_spec_claims: HashSet<String>,
-    /// Add some leeway (in seconds) to the `exp` and `nbf` validation to
+    /// Add some leeway (in seconds) to the `iat`, `exp`, and `nbf` validation to
     /// account for clock skew.
     ///
     /// Defaults to `60`.
     pub leeway: u64,
+    /// Maximum token age in seconds, calculated from the `iat` claim.
+    ///
+    /// When set, `iat` is required and must be an unsigned integer. Tokens older than this limit
+    /// plus `leeway` are rejected with `TokenTooOld`. Tokens issued more than `leeway` in the
+    /// future are rejected with `ImmatureSignature`.
+    ///
+    /// Defaults to `None`, which disables `iat` validation.
+    ///
+    /// ```
+    /// use jsonwebtoken::{Algorithm, Validation};
+    ///
+    /// let mut validation = Validation::new(Algorithm::HS256);
+    /// validation.max_token_age = Some(60 * 60);
+    /// ```
+    pub max_token_age: Option<u64>,
     /// Reject a token some time (in seconds) before the `exp` to prevent
     /// expiration in transit over the network.
     ///
@@ -124,6 +139,7 @@ impl Validation {
             required_spec_claims: required_claims,
             algorithms,
             leeway: 60,
+            max_token_age: None,
             reject_tokens_expiring_in_less_than: 0,
 
             validate_exp: true,
@@ -181,6 +197,8 @@ pub fn get_current_timestamp() -> u64 {
 
 #[derive(Deserialize)]
 pub(crate) struct ClaimsForValidation<'a> {
+    #[serde(default)]
+    iat: TryParse<u64>,
     #[serde(deserialize_with = "numeric_type", default)]
     exp: TryParse<u64>,
     #[serde(deserialize_with = "numeric_type", default)]
@@ -249,6 +267,10 @@ fn is_subset(reference: &HashSet<String>, given: &HashSet<BorrowedCowIfPossible<
 }
 
 pub(crate) fn validate(claims: ClaimsForValidation, options: &Validation) -> Result<()> {
+    validate_at(claims, options, get_current_timestamp())
+}
+
+fn validate_at(claims: ClaimsForValidation, options: &Validation, now: u64) -> Result<()> {
     for required_claim in &options.required_spec_claims {
         let present = match required_claim.as_str() {
             "exp" => matches!(claims.exp, TryParse::Parsed(_)),
@@ -264,9 +286,7 @@ pub(crate) fn validate(claims: ClaimsForValidation, options: &Validation) -> Res
         }
     }
 
-    if options.validate_exp || options.validate_nbf {
-        let now = get_current_timestamp();
-
+    if options.validate_exp || options.validate_nbf || options.max_token_age.is_some() {
         // Reject malformed exp/nbf claim when validation is enabled
         if options.validate_exp && matches!(claims.exp, TryParse::FailedToParse) {
             return Err(new_error(ErrorKind::InvalidClaimFormat("exp".to_string())));
@@ -289,6 +309,25 @@ pub(crate) fn validate(claims: ClaimsForValidation, options: &Validation) -> Res
         if matches!(claims.nbf, TryParse::Parsed(nbf) if options.validate_nbf && nbf > now + options.leeway)
         {
             return Err(new_error(ErrorKind::ImmatureSignature));
+        }
+
+        if let Some(max_token_age) = options.max_token_age {
+            match claims.iat {
+                TryParse::Parsed(iat) => {
+                    if iat > now.saturating_add(options.leeway) {
+                        return Err(new_error(ErrorKind::ImmatureSignature));
+                    }
+                    if now.saturating_sub(iat) > max_token_age.saturating_add(options.leeway) {
+                        return Err(new_error(ErrorKind::TokenTooOld));
+                    }
+                }
+                TryParse::FailedToParse => {
+                    return Err(new_error(ErrorKind::InvalidClaimFormat("iat".to_string())));
+                }
+                TryParse::NotPresent => {
+                    return Err(new_error(ErrorKind::MissingRequiredClaim("iat".to_string())));
+                }
+            }
         }
     }
 
@@ -401,10 +440,21 @@ mod tests {
     use crate::errors::{Error, ErrorKind};
     use crate::{Algorithm, DecodingKey, EncodingKey, Header, decode, encode};
 
-    use super::{ClaimsForValidation, Validation, get_current_timestamp, validate};
+    use super::{ClaimsForValidation, Validation, get_current_timestamp, validate, validate_at};
 
     fn deserialize_claims(claims: &serde_json::Value) -> ClaimsForValidation<'_> {
         serde::Deserialize::deserialize(claims).unwrap()
+    }
+
+    const NOW: u64 = 1_000_000;
+
+    fn max_token_age_validation(max_token_age: u64) -> Validation {
+        let mut validation = Validation::new(Algorithm::HS256);
+        validation.required_spec_claims = HashSet::new();
+        validation.validate_exp = false;
+        validation.leeway = 0;
+        validation.max_token_age = Some(max_token_age);
+        validation
     }
 
     #[test]
@@ -590,6 +640,125 @@ mod tests {
         validation.leeway = 1000 * 60;
         let res = validate(deserialize_claims(&claims), &validation);
         assert!(res.is_ok());
+    }
+
+    #[test]
+    #[wasm_bindgen_test]
+    fn max_token_age_disabled_by_default() {
+        let mut validation = max_token_age_validation(100);
+        validation.max_token_age = None;
+        assert_eq!(Validation::new(Algorithm::HS256).max_token_age, None);
+
+        for claims in [json!({}), json!({"iat": "invalid"})] {
+            validate_at(deserialize_claims(&claims), &validation, NOW).unwrap();
+        }
+    }
+
+    #[test]
+    #[wasm_bindgen_test]
+    fn max_token_age_younger_than_limit_ok() {
+        let claims = json!({"iat": NOW - 50});
+        let validation = max_token_age_validation(100);
+        validate_at(deserialize_claims(&claims), &validation, NOW).unwrap();
+    }
+
+    #[test]
+    #[wasm_bindgen_test]
+    fn max_token_age_exactly_at_limit_ok() {
+        let claims = json!({"iat": NOW - 100});
+        let validation = max_token_age_validation(100);
+        validate_at(deserialize_claims(&claims), &validation, NOW).unwrap();
+    }
+
+    #[test]
+    #[wasm_bindgen_test]
+    fn max_token_age_older_than_limit_fails() {
+        let claims = json!({"iat": NOW - 101});
+        let validation = max_token_age_validation(100);
+        let error = validate_at(deserialize_claims(&claims), &validation, NOW).unwrap_err();
+        assert_eq!(error.into_kind(), ErrorKind::TokenTooOld);
+    }
+
+    #[test]
+    #[wasm_bindgen_test]
+    fn max_token_age_applies_leeway() {
+        let mut validation = max_token_age_validation(100);
+        validation.leeway = 10;
+
+        for claims in [json!({"iat": NOW - 110}), json!({"iat": NOW + 10})] {
+            validate_at(deserialize_claims(&claims), &validation, NOW).unwrap();
+        }
+
+        let too_old = json!({"iat": NOW - 111});
+        let error = validate_at(deserialize_claims(&too_old), &validation, NOW).unwrap_err();
+        assert_eq!(error.into_kind(), ErrorKind::TokenTooOld);
+
+        let too_far_in_future = json!({"iat": NOW + 11});
+        let error =
+            validate_at(deserialize_claims(&too_far_in_future), &validation, NOW).unwrap_err();
+        assert_eq!(error.into_kind(), ErrorKind::ImmatureSignature);
+    }
+
+    #[test]
+    #[wasm_bindgen_test]
+    fn max_token_age_missing_iat_fails() {
+        let validation = max_token_age_validation(100);
+        let error = validate_at(deserialize_claims(&json!({})), &validation, NOW).unwrap_err();
+        assert_eq!(error.into_kind(), ErrorKind::MissingRequiredClaim("iat".to_string()));
+    }
+
+    #[test]
+    #[wasm_bindgen_test]
+    fn max_token_age_non_integer_iat_fails() {
+        let validation = max_token_age_validation(100);
+
+        for iat in [json!("1000"), json!(-1), json!(1000.5), json!(1000.0)] {
+            let claims = json!({"iat": iat});
+            let error = validate_at(deserialize_claims(&claims), &validation, NOW).unwrap_err();
+            assert_eq!(error.into_kind(), ErrorKind::InvalidClaimFormat("iat".to_string()));
+        }
+    }
+
+    #[test]
+    #[wasm_bindgen_test]
+    fn max_token_age_future_iat_fails() {
+        let claims = json!({"iat": NOW + 1});
+        let validation = max_token_age_validation(100);
+        let error = validate_at(deserialize_claims(&claims), &validation, NOW).unwrap_err();
+        assert_eq!(error.into_kind(), ErrorKind::ImmatureSignature);
+    }
+
+    #[test]
+    #[wasm_bindgen_test]
+    fn max_token_age_does_not_replace_exp_validation() {
+        let claims = json!({"exp": NOW - 1, "iat": NOW});
+        let mut validation = max_token_age_validation(100);
+        validation.validate_exp = true;
+        validation.set_required_spec_claims(&["exp"]);
+
+        let error = validate_at(deserialize_claims(&claims), &validation, NOW).unwrap_err();
+        assert_eq!(error.into_kind(), ErrorKind::ExpiredSignature);
+    }
+
+    #[test]
+    #[wasm_bindgen_test]
+    fn max_token_age_rejects_signed_token_through_decode() {
+        let now = get_current_timestamp();
+        let claims = json!({"exp": now + 3600, "iat": now - 3600});
+        let token = encode(
+            &Header::new(Algorithm::HS256),
+            &claims,
+            &EncodingKey::from_secret(b"secret").unwrap(),
+        )
+        .unwrap();
+        let mut validation = Validation::new(Algorithm::HS256);
+        validation.leeway = 0;
+        validation.max_token_age = Some(60);
+
+        let error =
+            decode::<Value>(&token, &DecodingKey::from_secret(b"secret").unwrap(), &validation)
+                .unwrap_err();
+        assert_eq!(error.into_kind(), ErrorKind::TokenTooOld);
     }
 
     #[test]
