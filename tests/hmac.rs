@@ -403,3 +403,62 @@ fn reject_empty_keys() {
         EncodingKey::from_secret(&[]).is_err_and(|e| e.into_kind() == ErrorKind::InvalidKeyFormat)
     );
 }
+
+#[test]
+#[wasm_bindgen_test]
+fn max_token_age_is_enforced_end_to_end() {
+    #[derive(Debug, Serialize, Deserialize)]
+    struct Claims {
+        exp: u64,
+        iat: u64,
+    }
+
+    let now = jsonwebtoken::get_current_timestamp();
+    let key = b"secret";
+    let claims = Claims { exp: now + 1000, iat: now - 120 };
+    let token =
+        encode(&Header::new(Algorithm::HS256), &claims, &EncodingKey::from_secret(key).unwrap())
+            .unwrap();
+
+    let decoding_key = DecodingKey::from_secret(key).unwrap();
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.leeway = 0;
+    validation.max_token_age = Some(60);
+    let err = decode::<Claims>(&token, &decoding_key, &validation).unwrap_err();
+    assert_eq!(err.into_kind(), ErrorKind::TokenTooOld);
+
+    validation.max_token_age = Some(300);
+    assert!(decode::<Claims>(&token, &decoding_key, &validation).is_ok());
+}
+
+#[test]
+#[wasm_bindgen_test]
+fn max_token_age_is_enforced_with_jwk_key() {
+    #[derive(Debug, Serialize, Deserialize)]
+    struct Claims {
+        exp: u64,
+        iat: u64,
+    }
+
+    let now = jsonwebtoken::get_current_timestamp();
+    let claims = Claims { exp: now + 1000, iat: now - 120 };
+    let token = encode(
+        &Header::new(Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(b"secret").unwrap(),
+    )
+    .unwrap();
+
+    let jwk: Jwk = serde_json::from_value(serde_json::json!({
+        "kty": "oct",
+        "k": "c2VjcmV0",
+    }))
+    .unwrap();
+    let key = DecodingKey::from_jwk(&jwk).unwrap();
+
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.leeway = 0;
+    validation.max_token_age = Some(60);
+    let err = decode::<Claims>(&token, &key, &validation).unwrap_err();
+    assert_eq!(err.into_kind(), ErrorKind::TokenTooOld);
+}
